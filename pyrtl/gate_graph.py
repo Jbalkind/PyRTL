@@ -707,9 +707,15 @@ class Gate:
             elif self.op == "m":
                 args = f"(addr={arg_names[0]})"
             elif self.op == "@":
-                args = (
-                    f"(addr={arg_names[0]}, data={arg_names[1]}, enable={arg_names[2]})"
-                )
+                if len(arg_names) == 4:
+                    args = (
+                        f"(addr={arg_names[0]}, data={arg_names[1]}, "
+                        f"enable={arg_names[2]}, mask={arg_names[3]})"
+                    )
+                else:
+                    args = (
+                        f"(addr={arg_names[0]}, data={arg_names[1]}, enable={arg_names[2]})"
+                    )
             else:
                 args = f"({', '.join(arg_names)})"
 

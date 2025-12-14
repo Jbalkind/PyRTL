@@ -1322,6 +1322,113 @@ class TestVerilogOutput(unittest.TestCase):
         self.assertNotIn("module toplevel", text)
 
 
+class TestVerilogMaskedWrite(unittest.TestCase):
+    """Tests for Verilog output of masked writes."""
+
+    def setUp(self):
+        pyrtl.reset_working_block()
+        pyrtl.wire._reset_wire_indexers()
+        pyrtl.memory._reset_memory_indexer()
+
+    def test_masked_write_verilog_byte_granularity(self):
+        """Test Verilog output for 8-bit granularity masked write."""
+        mem = pyrtl.MemBlock(
+            bitwidth=32, addrwidth=4, write_mask_granularity=8, name="mem"
+        )
+        addr = pyrtl.Input(4, 'addr')
+        data = pyrtl.Input(32, 'data')
+        mask = pyrtl.Input(4, 'byte_en')
+        we = pyrtl.Input(1, 'we')
+        out = pyrtl.Output(32, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, enable=we, mask=mask)
+        out <<= mem[addr]
+
+        buffer = io.StringIO()
+        pyrtl.output_to_verilog(buffer, add_reset=False)
+        verilog_str = buffer.getvalue()
+
+        # Check for byte-enable structure
+        self.assertIn("byte_en[0]", verilog_str)
+        self.assertIn("byte_en[1]", verilog_str)
+        self.assertIn("byte_en[2]", verilog_str)
+        self.assertIn("byte_en[3]", verilog_str)
+        self.assertIn("[7:0]", verilog_str)
+        self.assertIn("[15:8]", verilog_str)
+        self.assertIn("[23:16]", verilog_str)
+        self.assertIn("[31:24]", verilog_str)
+
+    def test_masked_write_verilog_16bit_granularity(self):
+        """Test Verilog output for 16-bit granularity masked write."""
+        mem = pyrtl.MemBlock(
+            bitwidth=32, addrwidth=4, write_mask_granularity=16, name="mem"
+        )
+        addr = pyrtl.Input(4, 'addr')
+        data = pyrtl.Input(32, 'data')
+        mask = pyrtl.Input(2, 'half_en')
+        out = pyrtl.Output(32, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+        out <<= mem[addr]
+
+        buffer = io.StringIO()
+        pyrtl.output_to_verilog(buffer, add_reset=False)
+        verilog_str = buffer.getvalue()
+
+        # Check for half-word enable structure
+        self.assertIn("half_en[0]", verilog_str)
+        self.assertIn("half_en[1]", verilog_str)
+        self.assertIn("[15:0]", verilog_str)
+        self.assertIn("[31:16]", verilog_str)
+
+    def test_masked_write_verilog_with_enable(self):
+        """Test Verilog output includes outer enable check."""
+        mem = pyrtl.MemBlock(
+            bitwidth=16, addrwidth=4, write_mask_granularity=8, name="mem"
+        )
+        addr = pyrtl.Input(4, 'addr')
+        data = pyrtl.Input(16, 'data')
+        mask = pyrtl.Input(2, 'byte_en')
+        we = pyrtl.Input(1, 'we')
+        out = pyrtl.Output(16, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, enable=we, mask=mask)
+        out <<= mem[addr]
+
+        buffer = io.StringIO()
+        pyrtl.output_to_verilog(buffer, add_reset=False)
+        verilog_str = buffer.getvalue()
+
+        # Check for outer enable and inner mask checks
+        self.assertIn("if (we)", verilog_str)
+        self.assertIn("byte_en[0]", verilog_str)
+        self.assertIn("byte_en[1]", verilog_str)
+
+    def test_non_masked_write_verilog_unchanged(self):
+        """Test that non-masked writes generate unchanged Verilog."""
+        mem = pyrtl.MemBlock(
+            bitwidth=32, addrwidth=4, write_mask_granularity=8, name="mem"
+        )
+        addr = pyrtl.Input(4, 'addr')
+        data = pyrtl.Input(32, 'data')
+        we = pyrtl.Input(1, 'we')
+        out = pyrtl.Output(32, 'out')
+
+        # No mask - should generate standard write
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, enable=we)
+        out <<= mem[addr]
+
+        buffer = io.StringIO()
+        pyrtl.output_to_verilog(buffer, add_reset=False)
+        verilog_str = buffer.getvalue()
+
+        # Should have simple conditional write, not per-byte
+        self.assertIn("if (we)", verilog_str)
+        # Should NOT have bit slicing for writes
+        self.assertNotIn("[7:0] <=", verilog_str)
+        self.assertNotIn("[15:8] <=", verilog_str)
+
+
 verilog_input_counter = """\
 module counter (clk, rst, en, count);
 

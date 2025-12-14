@@ -910,8 +910,8 @@ class Block:
             if net.args[0].bitwidth != 1:
                 msg = "error, mux select must be a single bit"
                 raise PyrtlInternalError(msg)
-        if net.op == "@" and len(net.args) != 3:
-            msg = "error, op only allowed 3 arguments"
+        if net.op == "@" and len(net.args) not in (3, 4):
+            msg = "error, @ op requires 3 or 4 arguments"
             raise PyrtlInternalError(msg)
         if net.op in "&|^n+-*<>=" and net.args[0].bitwidth != net.args[1].bitwidth:
             msg = "error, args have mismatched bitwidths"
@@ -925,6 +925,19 @@ class Block:
         if net.op == "@" and net.args[2].bitwidth != 1:
             msg = "error, mem write enable must be 1 bit"
             raise PyrtlInternalError(msg)
+        # Validate mask argument if present (4th arg for @ op)
+        if net.op == "@" and len(net.args) == 4:
+            mem = net.op_param[1]
+            if mem.write_mask_granularity is None:
+                msg = "error, masked write on mem without write_mask_granularity"
+                raise PyrtlInternalError(msg)
+            expected_mask_width = mem.bitwidth // mem.write_mask_granularity
+            if net.args[3].bitwidth != expected_mask_width:
+                msg = (
+                    f"error, mask bitwidth ({net.args[3].bitwidth}) does not match "
+                    f"expected ({expected_mask_width})"
+                )
+                raise PyrtlInternalError(msg)
 
         # operation-specific checks on op_params
         if net.op in "w~&|^n+-*<>=xcr" and net.op_param is not None:

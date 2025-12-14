@@ -538,5 +538,164 @@ class TestSignedRomBlockData(unittest.TestCase):
             self.assertEqual(actual_read_data, romdata[i])
 
 
+class TestWriteMaskGranularity(unittest.TestCase):
+    """Tests for write_mask_granularity parameter and validation."""
+
+    def setUp(self):
+        pyrtl.reset_working_block()
+
+    def tearDown(self):
+        pyrtl.reset_working_block()
+
+    # --- Constructor Validation ---
+
+    def test_write_mask_granularity_valid_byte(self):
+        """8-bit granularity on 32-bit memory is valid."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=8, write_mask_granularity=8)
+        self.assertEqual(mem.write_mask_granularity, 8)
+
+    def test_write_mask_granularity_valid_halfword(self):
+        """16-bit granularity on 32-bit memory is valid."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=8, write_mask_granularity=16)
+        self.assertEqual(mem.write_mask_granularity, 16)
+
+    def test_write_mask_granularity_valid_word(self):
+        """32-bit granularity on 32-bit memory is valid (full word)."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=8, write_mask_granularity=32)
+        self.assertEqual(mem.write_mask_granularity, 32)
+
+    def test_write_mask_granularity_valid_bit(self):
+        """1-bit granularity is valid (per-bit control)."""
+        mem = pyrtl.MemBlock(bitwidth=8, addrwidth=4, write_mask_granularity=1)
+        self.assertEqual(mem.write_mask_granularity, 1)
+
+    def test_write_mask_granularity_valid_nibble(self):
+        """4-bit granularity on 32-bit memory is valid."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=8, write_mask_granularity=4)
+        self.assertEqual(mem.write_mask_granularity, 4)
+
+    def test_write_mask_granularity_none_default(self):
+        """Default is None (no mask support)."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=8)
+        self.assertIsNone(mem.write_mask_granularity)
+
+    def test_write_mask_granularity_invalid_not_divisor(self):
+        """Granularity must evenly divide bitwidth."""
+        with self.assertRaises(pyrtl.PyrtlError):
+            pyrtl.MemBlock(bitwidth=32, addrwidth=8, write_mask_granularity=7)
+
+    def test_write_mask_granularity_invalid_not_divisor_2(self):
+        """Granularity must evenly divide bitwidth."""
+        with self.assertRaises(pyrtl.PyrtlError):
+            pyrtl.MemBlock(bitwidth=32, addrwidth=8, write_mask_granularity=5)
+
+    def test_write_mask_granularity_invalid_not_divisor_3(self):
+        """Granularity must evenly divide bitwidth."""
+        with self.assertRaises(pyrtl.PyrtlError):
+            pyrtl.MemBlock(bitwidth=32, addrwidth=8, write_mask_granularity=3)
+
+    def test_write_mask_granularity_invalid_zero(self):
+        """Granularity must be positive."""
+        with self.assertRaises(pyrtl.PyrtlError):
+            pyrtl.MemBlock(bitwidth=32, addrwidth=8, write_mask_granularity=0)
+
+    def test_write_mask_granularity_invalid_negative(self):
+        """Granularity must be positive."""
+        with self.assertRaises(pyrtl.PyrtlError):
+            pyrtl.MemBlock(bitwidth=32, addrwidth=8, write_mask_granularity=-1)
+
+    def test_write_mask_granularity_invalid_larger_than_bitwidth(self):
+        """Granularity cannot be larger than bitwidth."""
+        with self.assertRaises(pyrtl.PyrtlError):
+            pyrtl.MemBlock(bitwidth=32, addrwidth=8, write_mask_granularity=64)
+
+    # --- EnabledWrite with Mask Validation ---
+
+    def test_mask_without_granularity_error(self):
+        """Using mask on MemBlock without write_mask_granularity raises error."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=4)
+        addr = pyrtl.Input(4, 'addr')
+        data = pyrtl.Input(32, 'data')
+        mask = pyrtl.Input(4, 'mask')
+
+        with self.assertRaises(pyrtl.PyrtlError):
+            mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+
+    def test_mask_correct_width(self):
+        """Mask with correct width is accepted."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=4, write_mask_granularity=8)
+        addr = pyrtl.Input(4, 'addr')
+        data = pyrtl.Input(32, 'data')
+        mask = pyrtl.Input(4, 'mask')  # 32/8 = 4 bits
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+        pyrtl.working_block().sanity_check()
+
+    def test_mask_wrong_width_too_wide(self):
+        """Mask with wrong width (too wide) raises error."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=4, write_mask_granularity=8)
+        addr = pyrtl.Input(4, 'addr')
+        data = pyrtl.Input(32, 'data')
+        mask = pyrtl.Input(8, 'mask')  # Should be 4
+
+        with self.assertRaises(pyrtl.PyrtlError):
+            mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+
+    def test_mask_wrong_width_too_narrow(self):
+        """Mask with wrong width (too narrow) raises error."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=4, write_mask_granularity=8)
+        addr = pyrtl.Input(4, 'addr')
+        data = pyrtl.Input(32, 'data')
+        mask = pyrtl.Input(2, 'mask')  # Should be 4
+
+        with self.assertRaises(pyrtl.PyrtlError):
+            mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+
+    # --- Backward Compatibility ---
+
+    def test_enabled_write_without_mask_on_granular_memory(self):
+        """EnabledWrite without mask works on memory with granularity."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=4, write_mask_granularity=8)
+        addr = pyrtl.Input(4, 'addr')
+        data = pyrtl.Input(32, 'data')
+        we = pyrtl.Input(1, 'we')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, enable=we)
+        pyrtl.working_block().sanity_check()
+
+    def test_plain_write_on_granular_memory(self):
+        """Plain write (no EnabledWrite) works on memory with granularity."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=4, write_mask_granularity=8)
+        addr = pyrtl.Input(4, 'addr')
+        data = pyrtl.Input(32, 'data')
+
+        mem[addr] <<= data
+        pyrtl.working_block().sanity_check()
+
+    def test_enabled_write_data_only(self):
+        """EnabledWrite with only data works (implicit enable=1)."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=4, write_mask_granularity=8)
+        addr = pyrtl.Input(4, 'addr')
+        data = pyrtl.Input(32, 'data')
+        mask = pyrtl.Input(4, 'mask')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+        pyrtl.working_block().sanity_check()
+
+    # --- _make_copy ---
+
+    def test_make_copy_preserves_granularity(self):
+        """_make_copy should preserve write_mask_granularity."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=8, write_mask_granularity=8)
+        mem_copy = mem._make_copy()
+        self.assertEqual(mem_copy.write_mask_granularity, 8)
+
+    def test_make_copy_preserves_none_granularity(self):
+        """_make_copy should preserve None granularity."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=8)
+        mem_copy = mem._make_copy()
+        self.assertIsNone(mem_copy.write_mask_granularity)
+
+
 if __name__ == "__main__":
     unittest.main()

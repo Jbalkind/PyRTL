@@ -10,6 +10,11 @@ MemBlocks supports any number of the following operations:
 
 - write with an enable: `mem[address] <<= MemBlock.EnabledWrite(d, enable=we)`
 
+- write with a mask (byte-enable): When a MemBlock is created with
+  `write_mask_granularity`, masked writes can be performed using
+  `mem[address] <<= MemBlock.EnabledWrite(d, mask=byte_en)`. Each bit in the
+  mask controls whether one granularity unit is written.
+
 Based on the number of reads and writes a memory will be inferred with the correct
 number of ports to support that
 """
@@ -153,6 +158,40 @@ class MemBlock:
     Writes under :ref:`conditional_assignment` with ``|=`` (:meth:`~WireVector.__ior__`)
     are automatically converted to :class:`EnabledWrites<EnabledWrite>`.
 
+    Masked Writes (Byte-Enable)
+    ---------------------------
+
+    .. doctest only::
+
+        >>> import pyrtl
+        >>> pyrtl.reset_working_block()
+
+    When a :class:`MemBlock` is created with ``write_mask_granularity``, masked writes
+    can be performed to selectively update portions of a memory word. This is commonly
+    used for byte-enable writes in memories wider than 8 bits.
+
+    The ``write_mask_granularity`` specifies the number of bits controlled by each mask
+    bit. It must evenly divide the memory's ``bitwidth``. For example, a 32-bit memory
+    with ``write_mask_granularity=8`` uses a 4-bit mask where each bit controls one byte.
+
+    Example::
+
+        >>> mem = pyrtl.MemBlock(bitwidth=32, addrwidth=4, write_mask_granularity=8)
+        >>> addr = pyrtl.Input(4, 'addr')
+        >>> data = pyrtl.Input(32, 'data')
+        >>> byte_en = pyrtl.Input(4, 'byte_en')  # 32/8 = 4 mask bits
+        >>> mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=byte_en)
+
+    In the above example, if ``byte_en`` is ``0b0010``, only bits [15:8] (byte 1) of the
+    memory word will be updated with the corresponding bits from ``data``.
+
+    Masked writes can also be combined with enable signals by providing both ``enable``
+    and ``mask`` to :class:`EnabledWrite`::
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, enable=we, mask=byte_en)
+
+    When ``enable`` is low (0), no write occurs regardless of the mask value.
+
     .. _asynchronous_memories:
 
     Asynchronous Memories
@@ -239,12 +278,35 @@ class MemBlock:
 
     # FIXME: write ports assume that only one port is under control of the conditional
     class EnabledWrite(NamedTuple):
-        """Generates logic to conditionally enable a write port."""
+        """Generates logic to conditionally enable a write port.
+
+        When used with a :class:`MemBlock` that has ``write_mask_granularity`` set,
+        an optional ``mask`` can be provided to selectively write portions of the
+        data word.
+
+        .. doctest only::
+
+            >>> import pyrtl
+            >>> pyrtl.reset_working_block()
+
+        Example with mask::
+
+            >>> mem = pyrtl.MemBlock(bitwidth=32, addrwidth=4, write_mask_granularity=8)
+            >>> addr = pyrtl.Input(4, 'addr')
+            >>> data = pyrtl.Input(32, 'data')
+            >>> byte_en = pyrtl.Input(4, 'byte_en')  # 32/8 = 4 mask bits
+            >>> mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=byte_en)
+        """
 
         data: WireVector
         """Data to write."""
-        enable: WireVector
-        """Single-bit :class:`.WireVector` indicating if a write should occur."""
+        enable: WireVector = None
+        """Single-bit :class:`.WireVector` indicating if a write should occur.
+        Defaults to always enabled (1)."""
+        mask: WireVector = None
+        """Optional write mask. Each bit enables writing one granularity unit.
+        Only valid when the target :class:`MemBlock` has ``write_mask_granularity`` set.
+        Width must equal ``bitwidth / write_mask_granularity``."""
 
     id: int
     """A unique integer assigned to each MemBlock.
@@ -274,6 +336,7 @@ class MemBlock:
         max_read_ports: int = 2,
         max_write_ports: int = 1,
         asynchronous: bool = False,
+        write_mask_granularity: int = None,
         block: Block = None,
     ):
         """Create a PyRTL read-write memory.
@@ -288,6 +351,10 @@ class MemBlock:
             passing ``None`` indicates there is no limit.
         :param asynchronous: If ``False``, ensure that all memory inputs are registers,
             inputs, or constants. See :ref:`asynchronous_memories`.
+        :param write_mask_granularity: If set, enables masked writes with the specified
+            granularity in bits. Must evenly divide ``bitwidth``. When using
+            :class:`EnabledWrite` with a ``mask``, each mask bit controls one granularity
+            unit. The mask width will be ``bitwidth / write_mask_granularity``.
         :param block: The block to add the MemBlock to, defaults to the
             :ref:`working_block`.
         """
@@ -303,9 +370,22 @@ class MemBlock:
             msg = "addrwidth must be >= 1"
             raise PyrtlError(msg)
 
+        # Validate write_mask_granularity
+        if write_mask_granularity is not None:
+            if write_mask_granularity <= 0:
+                msg = "write_mask_granularity must be a positive integer"
+                raise PyrtlError(msg)
+            if bitwidth % write_mask_granularity != 0:
+                msg = (
+                    f"write_mask_granularity ({write_mask_granularity}) must evenly "
+                    f"divide bitwidth ({bitwidth})"
+                )
+                raise PyrtlError(msg)
+
         self.bitwidth = bitwidth
         self.name = name
         self.addrwidth = addrwidth
+        self.write_mask_granularity = write_mask_granularity
         self.readport_nets = []
         self.id = _memIndex.next_index()
         self.asynchronous = asynchronous
@@ -379,9 +459,33 @@ class MemBlock:
         addr = as_wires(item, bitwidth=self.addrwidth, truncating=False)
 
         if isinstance(val, MemBlock.EnabledWrite):
-            data, enable = val.data, val.enable
+            data = val.data
+            enable = val.enable
+            mask = val.mask
+
+            # Handle enable default
+            if enable is None:
+                enable = Const(1, bitwidth=1)
+
+            # Validate and process mask
+            if mask is not None:
+                if self.write_mask_granularity is None:
+                    msg = (
+                        "Cannot use mask on MemBlock without write_mask_granularity set"
+                    )
+                    raise PyrtlError(msg)
+                expected_mask_width = self.bitwidth // self.write_mask_granularity
+                # Check width before as_wires to prevent auto-extension
+                mask = as_wires(mask)
+                if len(mask) != expected_mask_width:
+                    msg = (
+                        f"mask width ({len(mask)}) must equal "
+                        f"bitwidth/write_mask_granularity ({expected_mask_width})"
+                    )
+                    raise PyrtlError(msg)
         else:
-            data, enable = val, Const(1, bitwidth=1)
+            data, enable, mask = val, Const(1, bitwidth=1), None
+
         data = as_wires(data, bitwidth=self.bitwidth, truncating=False)
         enable = as_wires(enable, bitwidth=1, truncating=False)
 
@@ -393,19 +497,32 @@ class MemBlock:
             raise PyrtlError(msg)
 
         if is_conditional:
-            _build(self, (addr, data, enable))
+            _build(self, (addr, data, enable, mask))
         else:
-            self._build(addr, data, enable)
+            self._build(addr, data, enable, mask)
 
-    def _build(self, addr, data, enable):
-        """Builds a write port."""
+    def _build(self, addr, data, enable, mask=None):
+        """Builds a write port.
+
+        :param addr: Address to write to.
+        :param data: Data to write.
+        :param enable: Single-bit enable signal.
+        :param mask: Optional write mask (for masked/byte-enable writes).
+        """
         if self.max_write_ports is not None:
             self.num_write_ports += 1
             if self.num_write_ports > self.max_write_ports:
                 msg = f"maximum number of write ports ({self.max_write_ports}) exceeded"
                 raise PyrtlError(msg)
+
+        # Build args tuple - include mask only if provided
+        if mask is not None:
+            args = (addr, data, enable, mask)
+        else:
+            args = (addr, data, enable)
+
         writeport_net = LogicNet(
-            op="@", op_param=(self.id, self), args=(addr, data, enable), dests=()
+            op="@", op_param=(self.id, self), args=args, dests=()
         )
         working_block().add_net(writeport_net)
         self.writeport_nets.append(writeport_net)
@@ -419,6 +536,7 @@ class MemBlock:
             max_read_ports=self.max_read_ports,
             max_write_ports=self.max_write_ports,
             asynchronous=self.asynchronous,
+            write_mask_granularity=self.write_mask_granularity,
             block=block,
         )
 

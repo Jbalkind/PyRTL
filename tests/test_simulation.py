@@ -1499,6 +1499,366 @@ class MemBlockSimBase(unittest.TestCase):
         self.assertEqual(sim.inspect("read_data"), 1)
 
 
+class WriteMaskBasicBase(unittest.TestCase):
+    """Basic masked write simulation tests."""
+
+    def setUp(self):
+        pyrtl.reset_working_block()
+
+    def test_masked_write_single_byte(self):
+        """Test writing a single byte with mask."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=2, write_mask_granularity=8)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(32, 'data')
+        mask = pyrtl.Input(4, 'mask')
+        out = pyrtl.Output(32, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0xDEADBEEF}})
+
+        # Write only byte 1 (bits 15:8) with 0xFF
+        sim.step({'addr': 0, 'data': 0x0000FF00, 'mask': 0b0010})
+        # Read back (need one cycle delay)
+        sim.step({'addr': 0, 'data': 0, 'mask': 0})
+
+        self.assertEqual(sim.inspect('out'), 0xDEADFFEF)
+
+    def test_masked_write_multiple_bytes(self):
+        """Test writing multiple bytes with mask."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=2, write_mask_granularity=8)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(32, 'data')
+        mask = pyrtl.Input(4, 'mask')
+        out = pyrtl.Output(32, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0xDEADBEEF}})
+
+        # Write bytes 0 and 2 (bits 7:0 and 23:16)
+        sim.step({'addr': 0, 'data': 0x00FF00FF, 'mask': 0b0101})
+        sim.step({'addr': 0, 'data': 0, 'mask': 0})
+
+        self.assertEqual(sim.inspect('out'), 0xDEFFBEFF)
+
+    def test_masked_write_all_bytes(self):
+        """Test writing all bytes individually."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=2, write_mask_granularity=8)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(32, 'data')
+        mask = pyrtl.Input(4, 'mask')
+        out = pyrtl.Output(32, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0x00000000}})
+
+        # Write each byte one at a time
+        sim.step({'addr': 0, 'data': 0x000000AA, 'mask': 0b0001})
+        sim.step({'addr': 0, 'data': 0x0000BB00, 'mask': 0b0010})
+        sim.step({'addr': 0, 'data': 0x00CC0000, 'mask': 0b0100})
+        sim.step({'addr': 0, 'data': 0xDD000000, 'mask': 0b1000})
+        sim.step({'addr': 0, 'data': 0, 'mask': 0})
+
+        self.assertEqual(sim.inspect('out'), 0xDDCCBBAA)
+
+    def test_masked_write_mask_zero_no_change(self):
+        """Test that mask=0 writes nothing."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=2, write_mask_granularity=8)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(32, 'data')
+        mask = pyrtl.Input(4, 'mask')
+        out = pyrtl.Output(32, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0x12345678}})
+
+        # Write with mask=0 - nothing should change
+        sim.step({'addr': 0, 'data': 0xFFFFFFFF, 'mask': 0b0000})
+        sim.step({'addr': 0, 'data': 0, 'mask': 0})
+
+        self.assertEqual(sim.inspect('out'), 0x12345678)
+
+    def test_masked_write_mask_all_ones(self):
+        """Test that mask=all 1s writes entire word."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=2, write_mask_granularity=8)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(32, 'data')
+        mask = pyrtl.Input(4, 'mask')
+        out = pyrtl.Output(32, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0xDEADBEEF}})
+
+        # Write with mask=all 1s - entire word should change
+        sim.step({'addr': 0, 'data': 0x12345678, 'mask': 0b1111})
+        sim.step({'addr': 0, 'data': 0, 'mask': 0})
+
+        self.assertEqual(sim.inspect('out'), 0x12345678)
+
+
+class WriteMaskWithEnableBase(unittest.TestCase):
+    """Tests for masked write with global enable."""
+
+    def setUp(self):
+        pyrtl.reset_working_block()
+
+    def test_masked_write_enable_low_no_write(self):
+        """Test that enable=0 prevents all writes regardless of mask."""
+        mem = pyrtl.MemBlock(bitwidth=16, addrwidth=2, write_mask_granularity=8)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(16, 'data')
+        mask = pyrtl.Input(2, 'mask')
+        we = pyrtl.Input(1, 'we')
+        out = pyrtl.Output(16, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, enable=we, mask=mask)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0xBEEF}})
+
+        # Try write with enable=0
+        sim.step({'addr': 0, 'data': 0xFFFF, 'mask': 0b11, 'we': 0})
+        sim.step({'addr': 0, 'data': 0, 'mask': 0, 'we': 0})
+
+        self.assertEqual(sim.inspect('out'), 0xBEEF)  # Unchanged
+
+    def test_masked_write_enable_high_writes(self):
+        """Test that enable=1 allows masked writes."""
+        mem = pyrtl.MemBlock(bitwidth=16, addrwidth=2, write_mask_granularity=8)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(16, 'data')
+        mask = pyrtl.Input(2, 'mask')
+        we = pyrtl.Input(1, 'we')
+        out = pyrtl.Output(16, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, enable=we, mask=mask)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0xBEEF}})
+
+        # Write with enable=1
+        sim.step({'addr': 0, 'data': 0x00FF, 'mask': 0b01, 'we': 1})
+        sim.step({'addr': 0, 'data': 0, 'mask': 0, 'we': 0})
+
+        self.assertEqual(sim.inspect('out'), 0xBEFF)  # Low byte changed
+
+    def test_masked_write_enable_toggle(self):
+        """Test toggling enable between writes."""
+        mem = pyrtl.MemBlock(bitwidth=16, addrwidth=2, write_mask_granularity=8)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(16, 'data')
+        mask = pyrtl.Input(2, 'mask')
+        we = pyrtl.Input(1, 'we')
+        out = pyrtl.Output(16, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, enable=we, mask=mask)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0x0000}})
+
+        # Write low byte with enable=1
+        sim.step({'addr': 0, 'data': 0x00AA, 'mask': 0b01, 'we': 1})
+        # Try write high byte with enable=0 (should not write)
+        sim.step({'addr': 0, 'data': 0xBB00, 'mask': 0b10, 'we': 0})
+        # Write high byte with enable=1
+        sim.step({'addr': 0, 'data': 0xCC00, 'mask': 0b10, 'we': 1})
+        # Read back
+        sim.step({'addr': 0, 'data': 0, 'mask': 0, 'we': 0})
+
+        self.assertEqual(sim.inspect('out'), 0xCCAA)
+
+
+class WriteMaskDifferentGranularitiesBase(unittest.TestCase):
+    """Tests for different granularity settings."""
+
+    def setUp(self):
+        pyrtl.reset_working_block()
+
+    def test_16bit_granularity(self):
+        """Test 16-bit (half-word) granularity."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=2, write_mask_granularity=16)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(32, 'data')
+        mask = pyrtl.Input(2, 'mask')  # 32/16 = 2 bits
+        out = pyrtl.Output(32, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0xDEADBEEF}})
+
+        # Write only high half-word
+        sim.step({'addr': 0, 'data': 0xCAFE0000, 'mask': 0b10})
+        sim.step({'addr': 0, 'data': 0, 'mask': 0})
+
+        self.assertEqual(sim.inspect('out'), 0xCAFEBEEF)
+
+    def test_4bit_granularity(self):
+        """Test 4-bit (nibble) granularity."""
+        mem = pyrtl.MemBlock(bitwidth=16, addrwidth=2, write_mask_granularity=4)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(16, 'data')
+        mask = pyrtl.Input(4, 'mask')  # 16/4 = 4 bits
+        out = pyrtl.Output(16, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0xABCD}})
+
+        # Write nibbles 1 and 3 (0xX_X_)
+        sim.step({'addr': 0, 'data': 0x1020, 'mask': 0b1010})
+        sim.step({'addr': 0, 'data': 0, 'mask': 0})
+
+        self.assertEqual(sim.inspect('out'), 0x1B2D)
+
+    def test_1bit_granularity(self):
+        """Test 1-bit granularity (per-bit control)."""
+        mem = pyrtl.MemBlock(bitwidth=8, addrwidth=2, write_mask_granularity=1)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(8, 'data')
+        mask = pyrtl.Input(8, 'mask')  # 8/1 = 8 bits
+        out = pyrtl.Output(8, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0b10101010}})
+
+        # Write only even bits (0, 2, 4, 6)
+        sim.step({'addr': 0, 'data': 0b11111111, 'mask': 0b01010101})
+        sim.step({'addr': 0, 'data': 0, 'mask': 0})
+
+        self.assertEqual(sim.inspect('out'), 0b11111111)
+
+    def test_full_width_granularity(self):
+        """Test granularity equal to bitwidth (1-bit mask)."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=2, write_mask_granularity=32)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(32, 'data')
+        mask = pyrtl.Input(1, 'mask')  # 32/32 = 1 bit
+        out = pyrtl.Output(32, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0xDEADBEEF}})
+
+        # mask=0 should not write
+        sim.step({'addr': 0, 'data': 0x12345678, 'mask': 0})
+        sim.step({'addr': 0, 'data': 0, 'mask': 0})
+        self.assertEqual(sim.inspect('out'), 0xDEADBEEF)
+
+        # mask=1 should write entire word
+        sim.step({'addr': 0, 'data': 0x12345678, 'mask': 1})
+        sim.step({'addr': 0, 'data': 0, 'mask': 0})
+        self.assertEqual(sim.inspect('out'), 0x12345678)
+
+
+class WriteMaskMultipleAddressesBase(unittest.TestCase):
+    """Tests for masked writes to multiple addresses."""
+
+    def setUp(self):
+        pyrtl.reset_working_block()
+
+    def test_masked_write_different_addresses(self):
+        """Test masked writes to different addresses."""
+        mem = pyrtl.MemBlock(bitwidth=16, addrwidth=2, write_mask_granularity=8)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(16, 'data')
+        mask = pyrtl.Input(2, 'mask')
+        out = pyrtl.Output(16, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, mask=mask)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0xAAAA, 1: 0xBBBB, 2: 0xCCCC}})
+
+        # Write to addr 0, low byte only
+        sim.step({'addr': 0, 'data': 0x0011, 'mask': 0b01})
+        # Write to addr 1, high byte only
+        sim.step({'addr': 1, 'data': 0x2200, 'mask': 0b10})
+        # Write to addr 2, both bytes
+        sim.step({'addr': 2, 'data': 0x3344, 'mask': 0b11})
+
+        # Read back all addresses
+        sim.step({'addr': 0, 'data': 0, 'mask': 0})
+        self.assertEqual(sim.inspect('out'), 0xAA11)
+        sim.step({'addr': 1, 'data': 0, 'mask': 0})
+        self.assertEqual(sim.inspect('out'), 0x22BB)
+        sim.step({'addr': 2, 'data': 0, 'mask': 0})
+        self.assertEqual(sim.inspect('out'), 0x3344)
+
+
+class WriteMaskBackwardCompatibilityBase(unittest.TestCase):
+    """Tests ensuring backward compatibility with existing code."""
+
+    def setUp(self):
+        pyrtl.reset_working_block()
+
+    def test_no_mask_full_word_write(self):
+        """EnabledWrite without mask writes full word."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=2, write_mask_granularity=8)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(32, 'data')
+        we = pyrtl.Input(1, 'we')
+        out = pyrtl.Output(32, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, enable=we)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0xDEADBEEF}})
+
+        sim.step({'addr': 0, 'data': 0x12345678, 'we': 1})
+        sim.step({'addr': 0, 'data': 0, 'we': 0})
+
+        self.assertEqual(sim.inspect('out'), 0x12345678)
+
+    def test_plain_write_full_word(self):
+        """Plain write (no EnabledWrite) writes full word."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=2, write_mask_granularity=8)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(32, 'data')
+        out = pyrtl.Output(32, 'out')
+
+        mem[addr] <<= data
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0xDEADBEEF}})
+
+        sim.step({'addr': 0, 'data': 0x12345678})
+        sim.step({'addr': 0, 'data': 0})
+
+        self.assertEqual(sim.inspect('out'), 0x12345678)
+
+    def test_memory_without_granularity_unchanged(self):
+        """Memory without granularity works as before."""
+        mem = pyrtl.MemBlock(bitwidth=32, addrwidth=2)
+        addr = pyrtl.Input(2, 'addr')
+        data = pyrtl.Input(32, 'data')
+        we = pyrtl.Input(1, 'we')
+        out = pyrtl.Output(32, 'out')
+
+        mem[addr] <<= pyrtl.MemBlock.EnabledWrite(data, enable=we)
+        out <<= mem[addr]
+
+        sim = self.sim(memory_value_map={mem: {0: 0xDEADBEEF}})
+
+        sim.step({'addr': 0, 'data': 0x12345678, 'we': 1})
+        sim.step({'addr': 0, 'data': 0, 'we': 0})
+
+        self.assertEqual(sim.inspect('out'), 0x12345678)
+
+
 class InspectBase(unittest.TestCase):
     """Unittests for both sim.inspect and sim.inspect_mem."""
 

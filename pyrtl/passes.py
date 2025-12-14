@@ -876,7 +876,13 @@ def _decompose(net, wv_map, mems, block_out):
         data = concat_list(datalist)
         enable = arg(2, 0)
         new_mem = _get_new_block_mem_instance(net.op_param, mems, block_out)[1]
-        new_mem[addr] <<= MemBlock.EnabledWrite(data=data, enable=enable)
+        # Handle optional mask argument (4th arg for masked writes)
+        if len(net.args) == 4:
+            masklist = [arg(3, i) for i in range(len(net.args[3]))]
+            mask = concat_list(masklist)
+            new_mem[addr] <<= MemBlock.EnabledWrite(data=data, enable=enable, mask=mask)
+        else:
+            new_mem[addr] <<= MemBlock.EnabledWrite(data=data, enable=enable)
     else:
         msg = f"Unable to synthesize the following net due to unimplemented op :\n{net}"
         raise PyrtlInternalError(msg)

@@ -1224,22 +1224,54 @@ class _VerilogOutput:
                     enable = write_gate.args[2]
                     verilog_enable = self._verilog_expr(write_gate.args[2])
                     verilog_addr = self._verilog_expr(write_gate.args[0])
-                    verilog_rhs = self._verilog_expr(write_gate.args[1])
-                    # Simplify the assignment if the enable bit is a constant ``1``.
-                    if enable.op == "C" and enable.const_value == 1:
-                        print(
-                            f"        {self._verilog_name(memblock.name)}"
-                            f"[{verilog_addr}] <= {verilog_rhs};",
-                            file=file,
-                        )
+                    verilog_data = self._verilog_expr(write_gate.args[1])
+                    mem_name = self._verilog_name(memblock.name)
+
+                    # Check for masked write (4 args)
+                    if len(write_gate.args) == 4:
+                        verilog_mask = self._verilog_expr(write_gate.args[3])
+                        granularity = memblock.write_mask_granularity
+                        num_units = memblock.bitwidth // granularity
+
+                        # Outer enable check (if not constant 1)
+                        if enable.op == "C" and enable.const_value == 1:
+                            outer_indent = "        "
+                            needs_outer_end = False
+                        else:
+                            print(f"        if ({verilog_enable}) begin", file=file)
+                            outer_indent = "            "
+                            needs_outer_end = True
+
+                        # Generate per-unit write logic
+                        for i in range(num_units):
+                            low_bit = i * granularity
+                            high_bit = low_bit + granularity - 1
+                            print(
+                                f"{outer_indent}if ({verilog_mask}[{i}]) "
+                                f"{mem_name}[{verilog_addr}][{high_bit}:{low_bit}] <= "
+                                f"{verilog_data}[{high_bit}:{low_bit}];",
+                                file=file,
+                            )
+
+                        if needs_outer_end:
+                            print("        end", file=file)
                     else:
-                        print(
-                            f"        if ({verilog_enable}) begin\n"
-                            f"            {self._verilog_name(memblock.name)}"
-                            f"[{verilog_addr}] <= {verilog_rhs};\n"
-                            "        end",
-                            file=file,
-                        )
+                        # Standard write (existing logic)
+                        # Simplify the assignment if the enable bit is a constant ``1``.
+                        if enable.op == "C" and enable.const_value == 1:
+                            print(
+                                f"        {mem_name}"
+                                f"[{verilog_addr}] <= {verilog_data};",
+                                file=file,
+                            )
+                        else:
+                            print(
+                                f"        if ({verilog_enable}) begin\n"
+                                f"            {mem_name}"
+                                f"[{verilog_addr}] <= {verilog_data};\n"
+                                "        end",
+                                file=file,
+                            )
                 print("    end", file=file)
 
             # Find reads from ``memblock``. The ``read_gate`` should have been declared

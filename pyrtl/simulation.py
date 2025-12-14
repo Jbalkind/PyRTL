@@ -564,11 +564,35 @@ class Simulation:
         if net.op != "@":
             raise PyrtlInternalError
         memid = net.op_param[0]
+        mem = net.op_param[1]
         write_addr = self.value[net.args[0]]
         write_val = self.value[net.args[1]]
         write_enable = self.value[net.args[2]]
+
         if write_enable:
-            self.memvalue[memid][write_addr] = write_val
+            if len(net.args) == 4:  # Masked write
+                mask = self.value[net.args[3]]
+                granularity = mem.write_mask_granularity
+                num_units = mem.bitwidth // granularity
+
+                # Read current value (or default)
+                current_val = self.memvalue[memid].get(write_addr, self.default_value)
+
+                # Apply mask: for each unit, use new data if mask bit is 1, else keep old
+                new_val = 0
+                for i in range(num_units):
+                    unit_mask = (1 << granularity) - 1  # All 1s for one unit
+                    shift = i * granularity
+                    if (mask >> i) & 1:
+                        # Use new data for this unit
+                        new_val |= (write_val & (unit_mask << shift))
+                    else:
+                        # Keep old data for this unit
+                        new_val |= (current_val & (unit_mask << shift))
+
+                self.memvalue[memid][write_addr] = new_val
+            else:  # Standard write
+                self.memvalue[memid][write_addr] = write_val
 
 
 # ----------------------------------------------------------------
@@ -714,8 +738,22 @@ class FastSimulation:
         # propagate through logic
         self.regs, self.outs, mem_writes = self.sim_func(inputs)
 
-        for mem, addr, value in mem_writes:
-            self.mems[mem][addr] = value
+        for mem_write in mem_writes:
+            if len(mem_write) == 3:  # Standard write
+                mem, addr, value = mem_write
+                self.mems[mem][addr] = value
+            else:  # Masked write: (mem, addr, value, mask, granularity, num_units)
+                mem, addr, value, mask, granularity, num_units = mem_write
+                current = self.mems[mem].get(addr, self.default_value)
+                new_val = 0
+                for i in range(num_units):
+                    unit_mask = (1 << granularity) - 1
+                    shift = i * granularity
+                    if (mask >> i) & 1:
+                        new_val |= (value & (unit_mask << shift))
+                    else:
+                        new_val |= (current & (unit_mask << shift))
+                self.mems[mem][addr] = new_val
 
         # for tracer compatibility
         self.context = self.outs.copy()
@@ -986,14 +1024,27 @@ class FastSimulation:
                         f"{read_addr}, {self.default_value})"
                     )
             elif net.op == "@":
-                mem = self._mem_varname(net.op_param[1])
-                write_addr, write_val, write_enable = (
-                    self._arg_varname(a) for a in net.args
-                )
-                prog.append(f"    if {write_enable}:")
-                prog.append(
-                    f'        mem_ws.append(("{mem}", {write_addr}, {write_val}))'
-                )
+                mem_name = self._mem_varname(net.op_param[1])
+                write_addr = self._arg_varname(net.args[0])
+                write_val = self._arg_varname(net.args[1])
+                write_enable = self._arg_varname(net.args[2])
+
+                if len(net.args) == 4:  # Masked write
+                    mask = self._arg_varname(net.args[3])
+                    memblock = net.op_param[1]
+                    granularity = memblock.write_mask_granularity
+                    num_units = memblock.bitwidth // granularity
+
+                    prog.append(f"    if {write_enable}:")
+                    prog.append(
+                        f'        mem_ws.append(("{mem_name}", {write_addr}, '
+                        f"{write_val}, {mask}, {granularity}, {num_units}))"
+                    )
+                else:  # Standard write
+                    prog.append(f"    if {write_enable}:")
+                    prog.append(
+                        f'        mem_ws.append(("{mem_name}", {write_addr}, {write_val}))'
+                    )
                 continue  # memwrites are special
             else:
                 msg = f'FastSimulation cannot handle primitive "{net.op}"'

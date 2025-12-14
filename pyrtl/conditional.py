@@ -156,17 +156,31 @@ def _finalize(defaults):
     for lhs in _predicate_map:
         # handle memory write ports
         if isinstance(lhs, MemBlock):
-            p, (addr, data, enable) = _predicate_map[lhs][0]
+            # rhs is a tuple of (addr, data, enable, mask) where mask may be None
+            first_rhs = _predicate_map[lhs][0][1]
+            p = _predicate_map[lhs][0][0]
+
+            # Handle both 3-tuple (old format) and 4-tuple (new format with mask)
+            if len(first_rhs) == 4:
+                addr, data, enable, mask = first_rhs
+            else:
+                addr, data, enable = first_rhs
+                mask = None
+
             combined_enable = select(p, truecase=enable, falsecase=Const(0))
             combined_addr = addr
             combined_data = data
 
-            for p, (addr, data, enable) in _predicate_map[lhs][1:]:
+            for p, rhs in _predicate_map[lhs][1:]:
+                if len(rhs) == 4:
+                    addr, data, enable, _ = rhs  # mask should be same for all
+                else:
+                    addr, data, enable = rhs
                 combined_enable = select(p, truecase=enable, falsecase=combined_enable)
                 combined_addr = select(p, truecase=addr, falsecase=combined_addr)
                 combined_data = select(p, truecase=data, falsecase=combined_data)
 
-            lhs._build(combined_addr, combined_data, combined_enable)
+            lhs._build(combined_addr, combined_data, combined_enable, mask)
 
         # handle wirevector and register assignments
         else:

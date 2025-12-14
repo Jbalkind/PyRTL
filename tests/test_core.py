@@ -199,9 +199,12 @@ class TestSanityCheckNet(unittest.TestCase):
         for op in "&|^n+-*<>=":
             net = self.new_net(op=op, args=3)
             self.invalid_net("op only allowed 2 arguments", net)
-        for op in "x@":
+        for op in "x":
             net = self.new_net(op=op, args=4)
             self.invalid_net("op only allowed 3 arguments", net)
+        # @ now accepts 3 or 4 args (4 for masked writes)
+        net = self.new_net(op="@", args=5)
+        self.invalid_net("@ op requires 3 or 4 arguments", net)
 
     def test_net_wrong_bitwidth(self):
         net = self.new_net(op="x", args=tuple(pyrtl.Input(i) for i in range(1, 4)))
